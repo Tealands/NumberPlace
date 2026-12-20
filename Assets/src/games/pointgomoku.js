@@ -24,6 +24,31 @@ export function countWinningMoves(board, player) {
   return count;
 }
 
+export function findWinningMoves(board, player) {
+  const moves = [];
+  for (let r = 0; r < board.length; r++) for (let c = 0; c < board[r].length; c++) {
+    if (board[r][c]) continue;
+    board[r][c] = player;
+    if (hasFive(board, r, c, player)) moves.push({ r, c });
+    board[r][c] = 0;
+  }
+  return moves;
+}
+
+export function findForcedGomokuDefense(board, player) {
+  const opponent = 3 - player;
+  if (!findWinningMoves(board, opponent).length || findWinningMoves(board, player).length) return null;
+
+  for (let r = 0; r < board.length; r++) for (let c = 0; c < board[r].length; c++) {
+    if (board[r][c]) continue;
+    board[r][c] = player;
+    const blocksNextTurn = findWinningMoves(board, opponent).length === 0;
+    board[r][c] = 0;
+    if (blocksNextTurn) return { r, c };
+  }
+  return null;
+}
+
 export function countActiveThreeThreats(board, player) {
   const threats = new Set();
   const directions = [[0, 1], [1, 0], [1, 1], [1, -1]];

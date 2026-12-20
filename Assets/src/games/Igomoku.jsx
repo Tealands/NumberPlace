@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import GameLayout from '../components/GameLayout.jsx';
 import GomokuBoard from '../components/GomokuBoard.jsx';
 import { playStoneSound } from '../components/playStoneSound.js';
 import { boardSaveStorageKey, readBoardSave, writeBoardSave } from '../components/boardSave.js';
 import BoardSaveControls from '../components/BoardSaveControls.jsx';
 import { captureMove, emptyBoard, hasFive } from './pointgomoku.js';
-import { chooseGomokuIgoMove } from './GomokuIgo.js';
+import { chooseGomokuIgoMove, findForcedGomokuIgoDefense } from './GomokuIgo.js';
 
 const key=board=>board.map(row=>row.join('')).join('');
 const emptyCaps=()=>({1:0,2:0});
@@ -40,11 +40,16 @@ export default function Igomoku() {
   const [reviewIndex,setReviewIndex]=useState(0);
   const [rules,setRules]=useState(false);
   const [recovery,setRecovery]=useState(initialSave.recovery);
+  const autoDefenseRef=useRef(null);
   const snapshot=()=>({
     board, turn, mode, last, captures:{...captures}, seen:[...seen], history:history.map(item=>({...item, seen:[...item.seen]})), winner,
   });
-  const place=(r,c,player=turn,fromCPU=false)=>{
+  const place=(r,c,player=turn,fromCPU=false,automatic=false)=>{
     if(winner || (mode==='CPU' && turn===2 && !fromCPU))return;
+    if(!automatic&&!fromCPU){
+      const forced=findForcedGomokuIgoDefense(board,player,seen);
+      if(forced){r=forced.r;c=forced.c;automatic=true;autoDefenseRef.current=`${player}:${key(board)}:${seen.size}`;}
+    }
     if(board[r][c]){setMessage('その交点には既に石があります。');return;}
     const move=captureMove(board,r,c,player);
     if(!move){setMessage('呼吸点がない自殺手は打てません。');return;}
@@ -54,17 +59,26 @@ export default function Igomoku() {
     setHistory(h=>[...h,{board,turn,last,captures,seen}]);setBoard(move.board);setSeen(s=>new Set([...s,serialized]));setLast({r,c});
     if(move.captured)setCaptures(old=>({...old,[player]:old[player]+move.captured}));
     if(hasFive(move.board,r,c,player)){setWinner(player);setShowResult(true);setMessage(`${player===1?'黒':'白'}番が5連を達成しました！`);return;}
-    setMessage(move.captured?`${player===1?'黒':'白'}が石を${move.captured}個取りました。`:`${player===1?'黒':'白'}: (${r+1}, ${c+1})`);
+    setMessage(automatic
+      ? `${player===1?'黒':'白'}が相手の五連を防ぐため (${r+1}, ${c+1}) に自動で置きました。`
+      : move.captured?`${player===1?'黒':'白'}が石を${move.captured}個取りました。`:`${player===1?'黒':'白'}: (${r+1}, ${c+1})`);
     setTurn(3-player);
   };
-  const pass=(player=turn,fromCPU=false)=>{if(!winner&&player===turn&&!(mode==='CPU'&&player===2&&!fromCPU)){setMessage(`${player===1?'黒':'白'}がパスしました。`);setTurn(3-player);}};
+  const pass=(player=turn,fromCPU=false)=>{
+    if(winner||player!==turn||(mode==='CPU'&&player===2&&!fromCPU))return;
+    const forced=fromCPU?null:findForcedGomokuIgoDefense(board,player,seen);
+    if(forced){autoDefenseRef.current=`${player}:${key(board)}:${seen.size}`;place(forced.r,forced.c,player,true,true);return;}
+    setMessage(`${player===1?'黒':'白'}がパスしました。`);setTurn(3-player);
+  };
   const reset=(nextMode=mode)=>{
     const hasProgress=board.some(row=>row.some(cell=>cell!==0))||history.length>0||winner>0;
     if(hasProgress)setRecovery(snapshot());
+    autoDefenseRef.current=null;
     setMode(nextMode);setBoard(emptyBoard());setTurn(1);setLast(null);setCaptures(emptyCaps());setSeen(new Set([key(emptyBoard())]));setHistory([]);setWinner(0);setShowResult(false);setReviewing(false);setReviewIndex(0);setMessage(hasProgress?'盤面リセットしました。前の盤面を復元できます。':'黒番から始めます。五連を作るか、相手の石を囲んで取りましょう。');
   };
   const restore=()=>{
     if(!recovery)return;
+    autoDefenseRef.current=null;
     setBoard(recovery.board.map(row=>[...row]));
     setTurn(recovery.turn);setMode(recovery.mode);setLast(recovery.last ?? null);setCaptures({...recovery.captures});
     setSeen(new Set(recovery.seen));
@@ -72,10 +86,11 @@ export default function Igomoku() {
     setWinner(recovery.winner);setRecovery(null);setShowResult(false);setReviewing(false);
     setReviewIndex(0);setMessage('保存した盤面を復元しました。');
   };
-  const undo=()=>{if(!history.length)return;const steps=mode==='CPU'&&(turn===1||winner===2)&&history.length>1?2:1;const prev=history[history.length-steps];setBoard(prev.board);setTurn(prev.turn);setLast(prev.last);setCaptures(prev.captures);setSeen(prev.seen);setHistory(h=>h.slice(0,-steps));setWinner(0);setShowResult(false);setReviewing(false);setReviewIndex(0);};
+  const undo=()=>{if(!history.length)return;autoDefenseRef.current=null;const steps=mode==='CPU'&&(turn===1||winner===2)&&history.length>1?2:1;const prev=history[history.length-steps];setBoard(prev.board);setTurn(prev.turn);setLast(prev.last);setCaptures(prev.captures);setSeen(prev.seen);setHistory(h=>h.slice(0,-steps));setWinner(0);setShowResult(false);setReviewing(false);setReviewIndex(0);};
   const startReview=()=>{setReviewIndex(history.length);setReviewing(true);setShowResult(false);};
   const returnToFinalBoard=()=>{setReviewIndex(history.length);setReviewing(false);};
   const importBoard=imported=>{
+    autoDefenseRef.current=null;
     setBoard(imported.board.map(row=>[...row]));
     setTurn(imported.turn);setMode(imported.mode);setLast(imported.last ?? null);setCaptures({...imported.captures});
     setSeen(new Set(imported.seen));setHistory(imported.history.map(item=>({...item,seen:new Set(item.seen)})));
@@ -97,6 +112,20 @@ export default function Igomoku() {
       if(move)place(move.r,move.c,2,true);
       else pass(2,true);
     },450);
+    return ()=>clearTimeout(timer);
+  },[board,turn,mode,winner,seen]);
+
+  useEffect(()=>{
+    if(winner||(mode==='CPU'&&turn===2))return undefined;
+    const move=findForcedGomokuIgoDefense(board,turn,seen);
+    if(!move)return undefined;
+    const defenseKey=`${turn}:${key(board)}:${seen.size}`;
+    if(autoDefenseRef.current===defenseKey)return undefined;
+    const timer=setTimeout(()=>{
+      if(autoDefenseRef.current===defenseKey)return;
+      autoDefenseRef.current=defenseKey;
+      place(move.r,move.c,turn,true,true);
+    },0);
     return ()=>clearTimeout(timer);
   },[board,turn,mode,winner,seen]);
 

@@ -2,10 +2,57 @@ import {
   countActiveThreeThreats,
   countWinningMoves,
   evaluateGomokuBoard,
+  findWinningMoves,
   hasFive,
 } from './pointgomoku.js';
 
 const boardKey = board => board.map(row => row.join('')).join('');
+
+export function findForcedRecycleDefenseAction(board, player, limit, counts, phase, seen = new Set()) {
+  const opponent = 3 - player;
+  const winningPoints = findWinningMoves(board, opponent);
+  if (!winningPoints.length) return null;
+
+  if (phase === 'PLACE' && counts[player] < limit) {
+    if (findWinningMoves(board, player).length) return null;
+    for (const { r, c } of winningPoints) {
+      if (board[r][c]) continue;
+      board[r][c] = player;
+      const blocksNextTurn = findWinningMoves(board, opponent).length === 0;
+      board[r][c] = 0;
+      if (blocksNextTurn) return { type: 'PLACE', r, c };
+    }
+    return null;
+  }
+
+  for (let fromR = 0; fromR < board.length; fromR++) for (let fromC = 0; fromC < board[fromR].length; fromC++) {
+    if (board[fromR][fromC] !== player) continue;
+    for (let r = 0; r < board.length; r++) for (let c = 0; c < board[r].length; c++) {
+      if (board[r][c]) continue;
+      board[fromR][fromC] = 0;
+      board[r][c] = player;
+      const serialized = boardKey(board);
+      const winsNow = !seen.has(serialized) && hasFive(board, r, c, player);
+      board[r][c] = 0;
+      board[fromR][fromC] = player;
+      if (winsNow) return null;
+    }
+  }
+
+  for (const { r, c } of winningPoints) {
+    if (board[r][c]) continue;
+    for (let fromR = 0; fromR < board.length; fromR++) for (let fromC = 0; fromC < board[fromR].length; fromC++) {
+      if (board[fromR][fromC] !== player) continue;
+      board[fromR][fromC] = 0;
+      board[r][c] = player;
+      const blocksNextTurn = !seen.has(boardKey(board)) && findWinningMoves(board, opponent).length === 0;
+      board[r][c] = 0;
+      board[fromR][fromC] = player;
+      if (blocksNextTurn) return { type: 'MOVE', fromR, fromC, r, c };
+    }
+  }
+  return null;
+}
 
 function countActiveThreeDirections(board, player) {
   const directions = new Set();

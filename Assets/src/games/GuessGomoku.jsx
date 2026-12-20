@@ -4,7 +4,7 @@ import GomokuBoard from '../components/GomokuBoard.jsx';
 import { playStoneSound } from '../components/playStoneSound.js';
 import { boardSaveStorageKey, readBoardSave, writeBoardSave } from '../components/boardSave.js';
 import BoardSaveControls from '../components/BoardSaveControls.jsx';
-import { bestGomokuMove, emptyBoard, hasFive } from './pointgomoku.js';
+import { bestGomokuMove, emptyBoard, findForcedGomokuDefense, hasFive } from './pointgomoku.js';
 const guessSaveKey = boardSaveStorageKey('guess-gomoku');
 
 function isGuessSnapshot(value) {
@@ -32,6 +32,7 @@ export default function GuessGomoku() {
   const [reviewingBoard, setReviewingBoard] = useState(false);
   const [recovery, setRecovery] = useState(initialSave.recovery);
   const timerRef = useRef(null);
+  const autoDefenseRef = useRef(null);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
   const log = (message, type = 'info') => setLogs(old => [{ message, type, time: new Date().toLocaleTimeString() }, ...old].slice(0, 30));
@@ -46,11 +47,13 @@ export default function GuessGomoku() {
   const restart = (mode = vsAi) => {
     const hasProgress = board.some(row => row.some(cell => cell !== 0)) || stats.total > 0;
     if (hasProgress) setRecovery(snapshot());
+    autoDefenseRef.current = null;
     clearTimeout(timerRef.current); setVsAi(mode); setBoard(emptyBoard()); setTurn(1); setThinking(false); setCountdown(3);
     setPrediction(null); predictionRef.current = null; setLogs([]); setStats(s => ({ ...s, total: 0, hits: 0, ppoints: 0 })); setResult(null); setEnded(false); setReviewingBoard(false);
   };
   const restore = () => {
     if (!recovery) return;
+    autoDefenseRef.current = null;
     setBoard(recovery.board.map(row => [...row]));
     setTurn(recovery.turn); setVsAi(recovery.vsAi); setThinking(recovery.thinking ?? false);
     setCountdown(recovery.countdown ?? 3); setPrediction(recovery.prediction ?? null);
@@ -59,6 +62,7 @@ export default function GuessGomoku() {
     setResult(recovery.result ?? null); setEnded(recovery.ended ?? false); setReviewingBoard(false); setRecovery(null);
   };
   const importBoard = imported => {
+    autoDefenseRef.current = null;
     setBoard(imported.board.map(row=>[...row]));
     setTurn(imported.turn);setVsAi(imported.vsAi);setThinking(imported.thinking ?? false);
     setCountdown(imported.countdown ?? 3);setPrediction(imported.prediction ?? null);predictionRef.current=imported.prediction ?? null;
@@ -93,7 +97,10 @@ export default function GuessGomoku() {
       log(`次手予想: ${r + 1}行 ${c + 1}列`);
       return;
     }
+    const defense = findForcedGomokuDefense(board, turn);
+    if (defense) ({ r, c } = defense);
     const next = board.map(row => [...row]);
+    if (defense) log(`相手の五連を防ぐため、${r + 1}行 ${c + 1}列に自動で置きました。`);
     if (place(next, r, c, turn)) return;
     const nextTurn = turn === 1 ? 2 : 1;
     setTurn(nextTurn);
@@ -112,6 +119,15 @@ export default function GuessGomoku() {
       timerRef.current = setTimeout(tick, 1000);
     }
   };
+  useEffect(() => {
+    if (ended || (vsAi && turn === 2)) return;
+    const move = findForcedGomokuDefense(board, turn);
+    if (!move) return;
+    const defenseKey = `${turn}:${board.map(row => row.join('')).join('')}`;
+    if (autoDefenseRef.current === defenseKey) return;
+    autoDefenseRef.current = defenseKey;
+    handleCell(move.r, move.c);
+  }, [board, turn, ended, vsAi]);
   const accuracy = stats.total ? Math.round(stats.hits / stats.total * 100) : 0;
 
   return <GameLayout title="Gomoku Prediction" subtitle="待ち時間に次の一手を予想" theme="prediction">

@@ -440,3 +440,18 @@ export function chooseGomokuIgoMove(board, player, seen = new Set()) {
     || b.centerPreference - a.centerPreference);
   return { r: evaluated[0].r, c: evaluated[0].c };
 }
+
+export function findForcedGomokuIgoDefense(board, player, seen = new Set()) {
+  if (getWinningMoves(board, player, seen).length) return null;
+  const opponent = 3 - player;
+  if (!getWinningMoves(board, opponent, seen).length) return null;
+
+  for (const move of getLegalMoves(board, player, seen)) {
+    const seenAfterMove = new Set(seen);
+    seenAfterMove.add(boardKey(move.board));
+    if (!getWinningMoves(move.board, opponent, seenAfterMove).length) {
+      return { r: move.r, c: move.c };
+    }
+  }
+  return null;
+}

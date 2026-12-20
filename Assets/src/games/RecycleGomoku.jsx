@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import GameLayout from '../components/GameLayout.jsx';
 import GomokuBoard from '../components/GomokuBoard.jsx';
 import { playStoneSound } from '../components/playStoneSound.js';
 import { boardSaveStorageKey, readBoardSave, writeBoardSave } from '../components/boardSave.js';
 import BoardSaveControls from '../components/BoardSaveControls.jsx';
 import { emptyBoard, hasFive } from './pointgomoku.js';
-import { chooseRecycleAction } from './recycleCpu.js';
+import { chooseRecycleAction, findForcedRecycleDefenseAction } from './recycleCpu.js';
 
 const cloneBoard = board => board.map(row => [...row]);
 const keyOf = board => board.map(row => row.join('')).join('');
@@ -41,6 +41,7 @@ export default function RecycleGomoku() {
   const [seconds, setSeconds] = useState(() => saved?.seconds ?? 15);
   const [logs, setLogs] = useState(() => saved?.logs ?? []);
   const [recovery, setRecovery] = useState(initialSave.recovery);
+  const autoDefenseRef = useRef(null);
   const snapshot = () => ({
     board: cloneBoard(board), turn, mode, limit, limitDraft, phase,
     history: history.map(item => ({ ...item, board: cloneBoard(item.board), seen: [...item.seen] })),
@@ -52,12 +53,14 @@ export default function RecycleGomoku() {
   const reset = (nextMode = mode, nextLimit = limit) => {
     const hasProgress = board.some(row => row.some(cell => cell !== 0)) || history.length > 0 || winner > 0;
     if (hasProgress) setRecovery(snapshot());
+    autoDefenseRef.current = null;
     setBoard(emptyBoard()); setTurn(1); setMode(nextMode); setLimit(nextLimit); setLimitDraft(nextLimit); setPhase('PLACE'); setSelected(null);
     setHistory([]); setSeen(new Set([keyOf(emptyBoard())])); setWinner(0); setReviewingBoard(false); setSeconds(15); setLogs([]);
     setStatus(hasProgress ? '盤面をリセットしました。前の盤面を復元できます。' : '手番ごとに石を配置または移動します。');
   };
   const restore = () => {
     if (!recovery) return;
+    autoDefenseRef.current = null;
     setBoard(cloneBoard(recovery.board)); setTurn(recovery.turn); setMode(recovery.mode); setLimit(recovery.limit);
     setLimitDraft(recovery.limitDraft); setPhase(recovery.phase);
     setHistory(recovery.history.map(item => ({ ...item, board: cloneBoard(item.board), seen: new Set(item.seen) })));
@@ -73,14 +76,33 @@ export default function RecycleGomoku() {
     save(); setBoard(nextBoard); setSeen(old => new Set([...old, serialized]));
     setLogs(old => [{ player: turn, type, ...info }, ...old].slice(0, 40));
     const pos = info.r !== undefined ? `(${info.r+1}, ${info.c+1})` : '';
-    setStatus(type === 'PLACE' ? `${turn === 1 ? '黒' : '白'}: ${pos} に配置` : type === 'MOVE' ? `${turn === 1 ? '黒' : '白'}: 石を移動` : 'パスしました');
+    setStatus(info.automatic
+      ? `${turn === 1 ? '黒' : '白'}が相手の五連を防ぐため、自動で${type === 'PLACE' ? `${pos} に配置しました` : '石を移動しました'}。`
+      : type === 'PLACE' ? `${turn === 1 ? '黒' : '白'}: ${pos} に配置` : type === 'MOVE' ? `${turn === 1 ? '黒' : '白'}: 石を移動` : 'パスしました');
     if (info.r !== undefined && hasFive(nextBoard, info.r, info.c, turn)) { setWinner(turn); return true; }
     const nextTurn = 3 - turn;
     setTurn(nextTurn); setPhase(actionDefault(nextBoard.flat().filter(n => n === nextTurn).length)); setSelected(null); setSeconds(15);
     return true;
   };
+  const playAction = (action, automatic = false) => {
+    const next = cloneBoard(board);
+    if (action.type === 'PLACE') {
+      next[action.r][action.c] = turn;
+      completeTurn(next, 'PLACE', { ...action, automatic });
+    } else {
+      next[action.fromR][action.fromC] = 0;
+      next[action.r][action.c] = turn;
+      completeTurn(next, 'MOVE', { ...action, automatic });
+    }
+  };
+  const playForcedAction = action => {
+    autoDefenseRef.current = `${turn}:${phase}:${keyOf(board)}:${seen.size}`;
+    playAction(action, true);
+  };
   const clickCell = (r,c) => {
     if (winner || (mode === 'CPU' && turn === 2)) return;
+    const forcedAction = findForcedRecycleDefenseAction(board, turn, limit, counts, phase, seen);
+    if (forcedAction) { playForcedAction(forcedAction); return; }
     if (phase === 'PLACE') {
       if (counts[turn] >= limit) { setStatus('石の上限です。移動フェーズを選んでください。'); return; }
       if (board[r][c]) return;
@@ -94,13 +116,19 @@ export default function RecycleGomoku() {
   };
   const undo = () => {
     if (!history.length) return;
+    autoDefenseRef.current = null;
     const steps = mode === 'CPU' && turn === 1 && history.length > 1 ? 2 : 1;
     const past = history[history.length - steps];
     setBoard(past.board); setTurn(past.turn); setPhase(past.phase); setSeen(past.seen); setWinner(past.winner);
     setHistory(history.slice(0, -steps)); setSelected(null); setStatus('手を戻しました。');
   };
-  const pass = () => { save(); const nextTurn=3-turn; setTurn(nextTurn); setPhase(actionDefault(counts[nextTurn])); setSelected(null); setSeconds(15); setLogs(old=>[{player:turn,type:'PASS'},...old]); };
+  const pass = () => {
+    const forcedAction = findForcedRecycleDefenseAction(board, turn, limit, counts, phase, seen);
+    if (forcedAction) { playForcedAction(forcedAction); return; }
+    save(); const nextTurn=3-turn; setTurn(nextTurn); setPhase(actionDefault(counts[nextTurn])); setSelected(null); setSeconds(15); setLogs(old=>[{player:turn,type:'PASS'},...old]);
+  };
   const importBoard = imported => {
+    autoDefenseRef.current = null;
     setBoard(cloneBoard(imported.board));setTurn(imported.turn);setMode(imported.mode);setLimit(imported.limit);
     setLimitDraft(imported.limitDraft ?? imported.limit);setPhase(imported.phase);
     setHistory(imported.history.map(item=>({...item,board:cloneBoard(item.board),seen:new Set(item.seen)})));
@@ -114,11 +142,24 @@ export default function RecycleGomoku() {
     const id = setTimeout(() => {
       const action = chooseRecycleAction(cloneBoard(board), 2, limit, counts, actionDefault(counts[2]), seen);
       if (!action) { pass(); return; }
-      if (action.type === 'PLACE') { const next=cloneBoard(board); next[action.r][action.c]=2; completeTurn(next,'PLACE',action); }
-      else { const next=cloneBoard(board); next[action.fromR][action.fromC]=0; next[action.r][action.c]=2; completeTurn(next,'MOVE',action); }
+      playAction(action);
     }, 450);
     return () => clearTimeout(id);
   }, [board, turn, mode, limit, winner, seen]);
+
+  useEffect(() => {
+    if (winner || (mode === 'CPU' && turn === 2)) return undefined;
+    const action = findForcedRecycleDefenseAction(board, turn, limit, counts, phase, seen);
+    if (!action) return undefined;
+    const defenseKey = `${turn}:${phase}:${keyOf(board)}:${seen.size}`;
+    if (autoDefenseRef.current === defenseKey) return undefined;
+    const id = setTimeout(() => {
+      if (autoDefenseRef.current === defenseKey) return;
+      autoDefenseRef.current = defenseKey;
+      playAction(action, true);
+    }, 0);
+    return () => clearTimeout(id);
+  }, [board, turn, mode, limit, phase, winner, seen]);
 
   useEffect(() => {
     if (!timerEnabled || winner) return undefined;
